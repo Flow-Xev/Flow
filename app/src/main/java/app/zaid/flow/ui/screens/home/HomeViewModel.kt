@@ -395,7 +395,7 @@ class HomeViewModel
          */
         private fun requestShortsTopUp() {
             val state = _uiState.value
-            if (!usingAccountFeed || state.isLoading || state.videos.isEmpty()) return
+            if (state.isLoading || state.videos.isEmpty()) return
             if (shortsTopUpJob?.isActive == true) return
             if (shortsNeeded(state) <= state.shorts.size) return
             shortsTopUpJob = viewModelScope.launch(PerformanceDispatcher.networkIO) {
@@ -419,7 +419,7 @@ class HomeViewModel
             var requests = 0
             var empty = 0
             while (requests++ < SHORTS_TOPUP_MAX_REQUESTS && empty < 2) {
-                if (!usingAccountFeed || _uiState.value.shorts.size >= shortsNeeded(_uiState.value)) return
+                if (_uiState.value.shorts.size >= shortsNeeded(_uiState.value)) return
                 app.zaid.flow.utils.PlaybackDataGate.awaitNoVideo()
                 val known = _uiState.value.shorts.mapTo(HashSet()) { it.id }
                 val fresh = runCatching { shortsRepository.nextPage() }
