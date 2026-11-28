@@ -229,6 +229,9 @@ fun HomeScreen(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isListView = homeViewMode == HomeViewMode.LIST
                 val feedLayout = rememberFeedGridLayout(maxWidth, homeFeedColumns)
+                LaunchedEffect(feedLayout.columns) {
+                    viewModel.onHomeColumnsChanged(feedLayout.columns)
+                }
 
                 when {
                     !homeFeedEnabled -> {
