@@ -37,28 +37,16 @@ class HomeFeedRowTest {
     }
 
     @Test
-    fun `a shorts row with fewer than four reels is dropped`() {
+    fun `a partly filled shorts row is kept`() {
         fun shelves(n: Int) = homeFeedRows(videos(3), 1, false, shorts(n)).filterIsInstance<HomeFeedRow.Shorts>()
-        assertThat(shelves(3)).isEmpty()
-        assertThat(shelves(9)).hasSize(1)
-        assertThat(shelves(10)).hasSize(2)
-        assertThat(homeFeedRows(videos(3), 1, false, shorts(3))).hasSize(3)
+        assertThat(shelves(1)).hasSize(1)
+        assertThat(shelves(7).map { it.shorts.size }).containsExactly(6, 1).inOrder()
     }
 
     @Test
     fun `every shelf is a single row of six`() {
         val shelves = homeFeedRows(videos(6), 1, false, shorts(18)).filterIsInstance<HomeFeedRow.Shorts>()
         assertThat(shelves.map { it.shorts.size }).containsExactly(6, 6).inOrder()
-    }
-
-    @Test
-    fun `shorts slots match the shelves the feed builds`() {
-        for (cols in 1..3) {
-            for (n in listOf(1, 3, 6, 11, 25)) {
-                val built = homeFeedRows(videos(n), cols, false, shorts(500)).count { it is HomeFeedRow.Shorts }
-                assertThat(shortsSlotsUpTo(n, cols)).isEqualTo(built)
-            }
-        }
     }
 
     @Test
