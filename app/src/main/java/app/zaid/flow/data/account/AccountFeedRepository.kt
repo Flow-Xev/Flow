@@ -423,7 +423,7 @@ private fun JsonObject.continuationEntries(): List<JsonElement>? {
                 .objectOrNull()
                 ?.get("continuationItems")
                 .arrayOrNull() ?: continue
-        entries += items
+        entries.addAll(items)
     }
     return entries.takeIf { it.isNotEmpty() }
 }
