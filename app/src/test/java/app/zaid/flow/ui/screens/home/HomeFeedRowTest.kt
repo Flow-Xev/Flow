@@ -46,7 +46,7 @@ class HomeFeedRowTest {
     @Test
     fun `every shelf is a single row of six`() {
         val shelves = homeFeedRows(videos(6), 1, false, shorts(18)).filterIsInstance<HomeFeedRow.Shorts>()
-        assertThat(shelves.map { it.shorts.size }).containsExactly(6, 6).inOrder()
+        assertThat(shelves.map { it.shorts.size }).containsExactly(6, 6, 6).inOrder()
     }
 
     @Test
