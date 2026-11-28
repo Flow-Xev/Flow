@@ -7,10 +7,12 @@ import app.zaid.flow.innertube.YouTube
 import app.zaid.flow.innertube.pages.AccountSessionRejectedException
 import app.zaid.flow.innertube.pages.booleanOrNull
 import app.zaid.flow.innertube.pages.isLoggedInResponse
+import app.zaid.flow.innertube.pages.arrayOrNull
 import app.zaid.flow.innertube.pages.objectOrNull
 import app.zaid.flow.innertube.pages.renderer.FeedItem
 import app.zaid.flow.innertube.pages.renderer.FeedItemOwner
 import app.zaid.flow.innertube.pages.renderer.toFeedItem
+import app.zaid.flow.innertube.pages.renderer.videoOrNull
 import app.zaid.flow.innertube.pages.stringOrNull
 import app.zaid.flow.utils.HomeFeedLog
 import app.zaid.flow.innertube.pages.youtubeText
@@ -103,10 +105,10 @@ class AccountFeedRepository
             if (isTv) return tvHome(continuation)
             if (continuation != null) {
                 HomeFeedLog.d("home", "next page via ${if (homeMobile) "MWEB" else "WEB"} client")
-                return fetch(HOME, continuation, mobile = homeMobile)
+                return fetch(HOME, continuation, mobile = homeMobile, strictHome = true)
             }
             HomeFeedLog.d("home", "trying WEB client first")
-            val web = fetch(HOME, null, mobile = false)
+            val web = fetch(HOME, null, mobile = false, strictHome = true)
             if (web.isSolid()) {
                 HomeFeedLog.d("home", "WEB accepted: ${web?.videos?.size} videos, loggedIn=${web?.loggedIn}")
                 homeMobile = false
@@ -114,7 +116,7 @@ class AccountFeedRepository
             }
             Log.w(TAG, "WEB home unusable (loggedIn=${web?.loggedIn}, videos=${web?.videos?.size}); using MWEB client")
             HomeFeedLog.warn("home", "WEB unusable (page=${web != null}, videos=${web?.videos?.size}, loggedIn=${web?.loggedIn}, need>=$MIN_HOME_VIDEOS); falling back to MWEB client")
-            val mweb = fetch(HOME, null, mobile = true)
+            val mweb = fetch(HOME, null, mobile = true, strictHome = true)
             // MWEB wins when it is solid or at least no thinner than WEB's page; both are confirmed-or-nothing then.
             val useMobile = mweb != null && (mweb.isSolid() || mweb.rank() >= web.rank())
             homeMobile = useMobile
@@ -208,10 +210,10 @@ class AccountFeedRepository
          * YouTube's home feed with its chip bar: the signed-in account's own, or an anonymous visitor's
          * when nobody is signed in. Null when YouTube could not be reached.
          */
-        suspend fun youtubeHome(): AccountPage? = fetch(HOME, null, anonymousFallback = true)
+        suspend fun youtubeHome(): AccountPage? = fetch(HOME, null, anonymousFallback = true, strictHome = true)
 
         /** The feed behind one of YouTube's home chips, or the page after one, by its token. */
-        suspend fun youtubeChipPage(token: String): AccountPage? = fetch(null, token, anonymousFallback = true)
+        suspend fun youtubeChipPage(token: String): AccountPage? = fetch(null, token, anonymousFallback = true, strictHome = true)
 
         suspend fun history(continuation: String? = null): AccountPage? = if (isTv) tvFeed(TV_HISTORY, continuation, fromHistory = true) else fetch(HISTORY, continuation)
 
@@ -257,6 +259,7 @@ class AccountFeedRepository
             continuation: String?,
             anonymousFallback: Boolean = false,
             mobile: Boolean = false,
+            strictHome: Boolean = false,
         ): AccountPage? {
             if (!cookieActive && !anonymousFallback) return null
             return try {
@@ -274,7 +277,7 @@ class AccountFeedRepository
                             app.zaid.flow.account.AccountActions
                                 .rememberFeedbackTokens(it)
                         }
-                    }.let(::parseAccountPage)
+                    }.let { if (strictHome) parseHomeGridPage(it) else parseAccountPage(it) }
                     .copy(loggedIn = loggedIn)
                     .also {
                         Log.w(TAG, "Account $browseId loggedIn=${it.loggedIn} first=${it.videos.take(4).joinToString(" | ") { v -> v.title.take(30) }}")
@@ -316,6 +319,149 @@ class AccountFeedRepository
             const val LIKED = "VLLL"
         }
     }
+
+/**
+ * Strict Home parser. A video counts as "from Home" only when it is a direct entry of Home's own video
+ * grid (`richGridRenderer.contents`, or the `continuationItems` of a Home / chip continuation) and that
+ * entry is a `richItemRenderer`. Everything else YouTube puts around the grid is ignored, never
+ * flattened into the feed: shelves and sections (`richSectionRenderer`: Shorts rows, "Latest from...",
+ * "Watch again", news, mixes, posts), ads (`adSlotRenderer`), nudges, and any video-shaped node that
+ * sits elsewhere in the response (engagement panels, guide, masthead).
+ *
+ * It reads one list of about forty entries instead of walking the whole response tree, so it is both
+ * stricter and much cheaper than [parseAccountPage].
+ */
+internal fun parseHomeGridPage(root: JsonElement): AccountPage {
+    val rootObject = root.objectOrNull() ?: return AccountPage(emptyList(), null)
+    val grid = rootObject.homeGrid()
+    val entries = grid?.get("contents").arrayOrNull() ?: rootObject.continuationEntries().orEmpty()
+    val owner = FeedItemOwner()
+    val items = ArrayList<FeedItem>(entries.size)
+    val watchedPercent = LinkedHashMap<String, Int>()
+    var continuation: String? = null
+    var skippedSections = 0
+    var skippedOther = 0
+
+    for (entry in entries) {
+        val entryObject = entry.objectOrNull() ?: continue
+        val token = entryObject.continuationToken()
+        if (token != null) {
+            if (continuation == null) continuation = token
+            continue
+        }
+        val rich = entryObject["richItemRenderer"].objectOrNull()
+        if (rich == null) {
+            skippedSections++
+            continue
+        }
+        when (val item = entryObject.toFeedItem(owner)) {
+            is FeedItem.VideoItem, is FeedItem.ShortItem -> {
+                items += item
+                val id = item.videoOrNull()?.id
+                if (id != null && id !in watchedPercent) findWatchedPercent(rich)?.let { watchedPercent[id] = it }
+            }
+            else -> skippedOther++
+        }
+    }
+
+    val chips = ArrayList<AccountChip>()
+    grid
+        ?.get("header")
+        .objectOrNull()
+        ?.get("feedFilterChipBarRenderer")
+        .objectOrNull()
+        ?.get("contents")
+        .arrayOrNull()
+        .orEmpty()
+        .forEach { chip ->
+            chip.objectOrNull()?.get("chipCloudChipRenderer").objectOrNull()?.toAccountChip()?.let { parsed ->
+                if (chips.none { it.title == parsed.title }) chips += parsed
+            }
+        }
+
+    HomeFeedLog.d(
+        "strict",
+        "grid entries=${entries.size} kept=${items.size} shelvesOrSectionsDropped=$skippedSections adsOrOtherDropped=$skippedOther",
+    )
+    return AccountPage(items, continuation, chips, watchedPercent = watchedPercent)
+}
+
+/** Home's grid on the first page: the desktop and mobile web layouts both keep it in the tab's content. */
+private fun JsonObject.homeGrid(): JsonObject? {
+    val browse =
+        this["contents"]
+            .objectOrNull()
+            ?.let { it["twoColumnBrowseResultsRenderer"] ?: it["singleColumnBrowseResultsRenderer"] }
+            .objectOrNull()
+    browse
+        ?.get("tabs")
+        .arrayOrNull()
+        .orEmpty()
+        .forEach { tab ->
+            tab
+                .objectOrNull()
+                ?.get("tabRenderer")
+                .objectOrNull()
+                ?.get("content")
+                .objectOrNull()
+                ?.get("richGridRenderer")
+                .objectOrNull()
+                ?.let { return it }
+        }
+    // A layout this build does not know yet: the first grid near the top of the response, bounded in depth.
+    return firstObjectUnder("richGridRenderer", GRID_SEARCH_DEPTH)
+}
+
+/** The items a continuation response appends (or reloads, for a chip): the same grid entries as the first page. */
+private fun JsonObject.continuationEntries(): List<JsonElement>? {
+    val actions = (this["onResponseReceivedActions"] ?: this["onResponseReceivedEndpoints"]).arrayOrNull() ?: return null
+    val entries = ArrayList<JsonElement>()
+    for (action in actions) {
+        val command = action.objectOrNull() ?: continue
+        val items =
+            (command["appendContinuationItemsAction"] ?: command["reloadContinuationItemsCommand"])
+                .objectOrNull()
+                ?.get("continuationItems")
+                .arrayOrNull() ?: continue
+        entries += items
+    }
+    return entries.takeIf { it.isNotEmpty() }
+}
+
+private fun JsonObject.continuationToken(): String? =
+    this["continuationItemRenderer"]
+        .objectOrNull()
+        ?.get("continuationEndpoint")
+        .objectOrNull()
+        ?.get("continuationCommand")
+        .objectOrNull()
+        ?.get("token")
+        .stringOrNull()
+        ?.takeIf(String::isNotBlank)
+
+private fun JsonElement.firstObjectUnder(
+    key: String,
+    depth: Int,
+): JsonObject? {
+    if (depth < 0) return null
+    when (this) {
+        is JsonObject -> {
+            this[key].objectOrNull()?.let { return it }
+            for (child in values) child.firstObjectUnder(key, depth - 1)?.let { return it }
+        }
+
+        is JsonArray -> {
+            for (child in this) child.firstObjectUnder(key, depth - 1)?.let { return it }
+        }
+
+        else -> {
+            Unit
+        }
+    }
+    return null
+}
+
+private const val GRID_SEARCH_DEPTH = 7
 
 /**
  * Collects every item the existing feed parsers recognise, wherever the page nests them (a rich

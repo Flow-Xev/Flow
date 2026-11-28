@@ -12,7 +12,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import app.zaid.flow.data.model.Video
 import app.zaid.flow.innertube.pages.isLoggedInResponse
 import app.zaid.flow.innertube.pages.renderer.FeedItem
 import app.zaid.flow.utils.HomeFeedLog
@@ -295,32 +294,12 @@ class WebViewHomeFetcher
             loggedIn: String,
         ): AccountPage? {
             val root = runCatching { json.parseToJsonElement(initialData) }.getOrNull()
-            val parsed = root?.let { runCatching { parseAccountPage(it) }.getOrNull() }
+            val parsed = root?.let { runCatching { parseHomeGridPage(it) }.getOrNull() }
             val items = ArrayList<FeedItem>(parsed?.items.orEmpty())
-            val known = parsed?.videos.orEmpty().mapTo(HashSet()) { it.id }
-            HomeFeedLog.d("webview", "ytInitialData ${initialData.length} chars, parsed videos=${parsed?.videos?.size} posts=${parsed?.posts?.size} ytcfg.LOGGED_IN='$loggedIn'")
-            val links = JSONArray(domLinks)
-            HomeFeedLog.d("webview", "dom links=${links.length()}")
-            for (i in 0 until links.length()) {
-                val o = links.getJSONObject(i)
-                val id = o.getString("id")
-                if (!known.add(id)) continue
-                val video =
-                    Video(
-                        id = id,
-                        title = o.optString("title").trim(),
-                        channelName = "",
-                        channelId = "",
-                        thumbnailUrl = "https://i.ytimg.com/vi/$id/hqdefault.jpg",
-                        duration = 0,
-                        viewCount = 0,
-                        uploadDate = "",
-                        isShort = o.optBoolean("short"),
-                    )
-                if (video.title.isNotBlank() || video.isShort) {
-                    items += if (video.isShort) FeedItem.ShortItem(video) else FeedItem.VideoItem(video)
-                }
-            }
+            HomeFeedLog.d("webview", "ytInitialData ${initialData.length} chars, grid videos=${parsed?.videos?.size} ytcfg.LOGGED_IN='$loggedIn'")
+            // Strict Home: only the videos of the page's own grid count. The old DOM link scrape also picked up
+            // every /watch link on the page (sidebar, Shorts and news shelves, ads), none of which is Home.
+            HomeFeedLog.d("webview", "ignoring ${runCatching { JSONArray(domLinks).length() }.getOrDefault(0)} DOM links (strict Home)")
             // ytcfg is the page's own flag; the data's tracking params say the same thing when the page's
             // scripts never ran (lean mode), so the account is still confirmed.
             val signedIn =
