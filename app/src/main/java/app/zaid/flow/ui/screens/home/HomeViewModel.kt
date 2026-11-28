@@ -403,6 +403,11 @@ class HomeViewModel
             }
         }
 
+        private fun shortsSlotsUpTo(videoCount: Int, columns: Int): Int {
+            val safeColumns = columns.coerceAtLeast(1)
+            return (videoCount + safeColumns - 1) / safeColumns
+        }
+
         private fun shortsNeeded(state: HomeUiState): Int {
             val reach = (lastVisibleVideoIndex + 1 + SHORTS_LOOKAHEAD_VIDEOS).coerceIn(0, state.videos.size)
             return shortsSlotsUpTo(reach, homeColumns) * SHORTS_PER_ROW
