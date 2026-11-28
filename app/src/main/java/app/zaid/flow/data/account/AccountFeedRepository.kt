@@ -11,7 +11,9 @@ import app.zaid.flow.innertube.pages.arrayOrNull
 import app.zaid.flow.innertube.pages.objectOrNull
 import app.zaid.flow.innertube.pages.renderer.FeedItem
 import app.zaid.flow.innertube.pages.renderer.FeedItemOwner
+import app.zaid.flow.innertube.pages.renderer.distinctKey
 import app.zaid.flow.innertube.pages.renderer.toFeedItem
+import app.zaid.flow.innertube.pages.renderer.toFeedShelf
 import app.zaid.flow.innertube.pages.renderer.videoOrNull
 import app.zaid.flow.innertube.pages.stringOrNull
 import app.zaid.flow.utils.HomeFeedLog
@@ -162,7 +164,7 @@ class AccountFeedRepository
                 HomeFeedLog.d("source", "chose WebView (confirmed)")
                 return web
             }
-            val best = listOfNotNull(web.takeIf { it.isConfirmed() }, apiThin).maxByOrNull { it.videos.size }
+            val best = listOfNotNull(web.takeIf { it.isConfirmed() }, apiThin).maxByOrNull { it.longVideoCount() }
             if (best == null) return null
             // The WebView set the client for its own continuation tokens; keep the one of the page that is returned.
             homeMobile = if (best === apiThin) apiMobile else false
@@ -247,12 +249,14 @@ class AccountFeedRepository
             return AccountPage(items = channels.map { FeedItem.RelatedChannelItem(it) }, continuation = null, loggedIn = true)
         }
 
-        private fun AccountPage?.isConfirmed() = this != null && videos.isNotEmpty() && loggedIn == true
+        private fun AccountPage?.isConfirmed() = this != null && longVideoCount() > 0 && loggedIn == true
 
-        private fun AccountPage?.isSolid() = this != null && isConfirmed() && videos.size >= MIN_HOME_VIDEOS
+        private fun AccountPage?.isSolid() = this != null && isConfirmed() && longVideoCount() >= MIN_HOME_VIDEOS
+
+        private fun AccountPage.longVideoCount() = videos.count { !it.isShort }
 
         /** How good a page is for choosing between two: its video count when confirmed, -1 otherwise. */
-        private fun AccountPage?.rank() = if (this != null && isConfirmed()) videos.size else -1
+        private fun AccountPage?.rank() = if (this != null && isConfirmed()) longVideoCount() else -1
 
         private suspend fun fetch(
             browseId: String?,
@@ -323,8 +327,9 @@ class AccountFeedRepository
 /**
  * Strict Home parser. A video counts as "from Home" only when it is a direct entry of Home's own video
  * grid (`richGridRenderer.contents`, or the `continuationItems` of a Home / chip continuation) and that
- * entry is a `richItemRenderer`. Everything else YouTube puts around the grid is ignored, never
- * flattened into the feed: shelves and sections (`richSectionRenderer`: Shorts rows, "Latest from...",
+ * entry is a `richItemRenderer`. Home's own Shorts rows are the one kind of section that is kept
+ * (see [homeShortsRow]). Everything else YouTube puts around the grid is ignored, never
+ * flattened into the feed: other shelves and sections (`richSectionRenderer`: "Latest from...",
  * "Watch again", news, mixes, posts), ads (`adSlotRenderer`), nudges, and any video-shaped node that
  * sits elsewhere in the response (engagement panels, guide, masthead).
  *
@@ -339,6 +344,7 @@ internal fun parseHomeGridPage(root: JsonElement): AccountPage {
     val items = ArrayList<FeedItem>(entries.size)
     val watchedPercent = LinkedHashMap<String, Int>()
     var continuation: String? = null
+    var shortsRows = 0
     var skippedSections = 0
     var skippedOther = 0
 
@@ -351,6 +357,12 @@ internal fun parseHomeGridPage(root: JsonElement): AccountPage {
         }
         val rich = entryObject["richItemRenderer"].objectOrNull()
         if (rich == null) {
+            val row = entryObject.homeShortsRow(owner)
+            if (row.isNotEmpty()) {
+                items += row
+                shortsRows++
+                continue
+            }
             skippedSections++
             continue
         }
@@ -381,9 +393,24 @@ internal fun parseHomeGridPage(root: JsonElement): AccountPage {
 
     HomeFeedLog.d(
         "strict",
-        "grid entries=${entries.size} kept=${items.size} shelvesOrSectionsDropped=$skippedSections adsOrOtherDropped=$skippedOther",
+        "grid entries=${entries.size} kept=${items.size} shortsRowsKept=$shortsRows shelvesOrSectionsDropped=$skippedSections adsOrOtherDropped=$skippedOther",
     )
-    return AccountPage(items, continuation, chips, watchedPercent = watchedPercent)
+    return AccountPage(items.distinctBy { it.distinctKey() }, continuation, chips, watchedPercent = watchedPercent)
+}
+
+/**
+ * The reels of a Shorts row in Home's grid, empty for every other section. A row counts only when
+ * everything readable in it is a Short, so News, "Latest from..." and mixed shelves stay out.
+ */
+private fun JsonObject.homeShortsRow(owner: FeedItemOwner): List<FeedItem.ShortItem> {
+    val content =
+        this["richSectionRenderer"]
+            .objectOrNull()
+            ?.get("content")
+            .objectOrNull() ?: return emptyList()
+    val items = content.toFeedShelf(owner, 0)?.items.orEmpty()
+    val shorts = items.filterIsInstance<FeedItem.ShortItem>()
+    return if (shorts.size == items.size) shorts else emptyList()
 }
 
 /** Home's grid on the first page: the desktop and mobile web layouts both keep it in the tab's content. */
