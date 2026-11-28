@@ -98,6 +98,7 @@ class HomeViewModel
         companion object {
             private const val TAG = "HomeViewModel"
             private const val ACCOUNT_HOME_ATTEMPTS = 5
+            private const val HISTORY_FILTER_WAIT_MS = 2_000L
             private const val USER_REFRESH_DEBOUNCE_MS = 600L
             private const val MIN_FRESH_ON_REFRESH = 6
 
@@ -108,15 +109,7 @@ class HomeViewModel
 
             /** The longest the posts top-up waits for the account's Home before using the account's subscriptions. */
             private const val HOME_POSTS_ACCOUNT_WAIT_MS = 25_000L
-            private const val QUICK_ACCOUNT_SHORTS = SHORTS_PER_ROW * 2
-            private const val QUICK_ACCOUNT_SHORTS_PAGES = 4
-            private const val QUICK_SHORTS_WAIT_MS = 1_200L
 
-            /** Videos past the last visible one whose Shorts shelves are fetched ahead of the scroll. */
-            private const val SHORTS_LOOKAHEAD_VIDEOS = 12
-
-            /** The most Shorts requests one top-up makes, so a feed that runs dry never loops. */
-            private const val SHORTS_TOPUP_MAX_REQUESTS = 4
             private const val UI_STATE_SUBSCRIPTION_TIMEOUT_MS = 5_000L
             private const val MAX_RELATED_SEEDS = 4
             private const val MIN_PAGE_SIZE = 8
@@ -151,9 +144,6 @@ class HomeViewModel
 
         /** Serialises reads of [accountHomeContinuation] between the background deep fetch and scroll-driven load-more. */
         private val accountPagingLock = Mutex()
-        private var accountDeepJob: Job? = null
-        private var shortsTopUpJob: Job? = null
-        private var homeColumns = 1
 
         init {
             // Signing in or out swaps which feed this is, so start over on a change.
@@ -208,6 +198,9 @@ class HomeViewModel
 
         private val watchedVideoIds = MutableStateFlow<Set<String>>(emptySet())
         private val watchedShortIds = MutableStateFlow<Set<String>>(emptySet())
+
+        // Declared above init: the first load starts there and waits on this before it filters.
+        private val historyFilterReady = kotlinx.coroutines.CompletableDeferred<Unit>()
 
         /** The chips above the feed and what the selected one shows. */
         internal val chips: StateFlow<HomeChipsState> = chipFeeds.state
@@ -273,6 +266,7 @@ class HomeViewModel
                 }.collect { result ->
                     watchedVideoIds.value = result.watchedVideoIds
                     watchedShortIds.value = result.watchedShortIds
+                    historyFilterReady.complete(Unit)
                     _uiState.update { state ->
                         // Signed in, the home is exactly YouTube's list in YouTube's order; a watch must
                         // not make cards vanish from it (youtube.com keeps showing them too).
@@ -347,7 +341,7 @@ class HomeViewModel
             }
 
             viewModelScope.launch {
-                playerPreferences.effectiveHomeShortsShelfEnabled.distinctUntilChanged().collect { enabled ->
+                playerPreferences.effectiveHomeShortsShelfEnabled.distinctUntilChanged().drop(1).collect { enabled ->
                     if (!enabled) {
                         _uiState.update { it.copy(shorts = emptyList()) }
                     } else if (_uiState.value.shorts.isEmpty() && !_uiState.value.isLoading) {
@@ -378,62 +372,8 @@ class HomeViewModel
             _uiState.update { it.copy(isLoadingMore = false) }
         }
 
-        /** The grid's column count decides how many Shorts shelves a stretch of videos holds. */
-        fun onHomeColumnsChanged(columns: Int) {
-            val safe = columns.coerceAtLeast(1)
-            if (safe == homeColumns) return
-            homeColumns = safe
-            requestShortsTopUp()
-        }
-
-        /**
-         * Scroll-driven Shorts: only as many reels as the shelves up to a short way past the viewport need, in whole
-         * rows, so a shelf is never half empty and nothing is fetched for shelves nobody will reach.
-         */
-        private fun requestShortsTopUp() {
-            val state = _uiState.value
-            if (!usingAccountFeed || state.isLoading || state.videos.isEmpty()) return
-            if (accountDeepJob?.isActive == true || shortsTopUpJob?.isActive == true) return
-            if (shortsNeeded(state) <= state.shorts.size) return
-            shortsTopUpJob =
-                viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                    runCatching { fillShortsToDemand() }
-                }
-        }
-
-        private fun shortsNeeded(state: HomeUiState): Int {
-            val reach = (lastVisibleVideoIndex + 1 + SHORTS_LOOKAHEAD_VIDEOS).coerceIn(0, state.videos.size)
-            return shortsSlotsUpTo(reach, homeColumns) * SHORTS_PER_ROW
-        }
-
-        private suspend fun fillShortsToDemand() {
-            if (!playerPreferences.effectiveHomeShortsShelfEnabled.first()) return
-            val exclusions = feedExclusions()
-            var requests = 0
-            var empty = 0
-            while (requests++ < SHORTS_TOPUP_MAX_REQUESTS && empty < 2) {
-                if (_uiState.value.shorts.size >= shortsNeeded(_uiState.value)) return
-                app.zaid.flow.utils.PlaybackDataGate.awaitNoVideo()
-                val known = _uiState.value.shorts.mapTo(HashSet()) { it.id }
-                val fresh =
-                    runCatching { shortsRepository.nextPage() }
-                        .getOrDefault(emptyList())
-                        .map { it.toHomeShort() }
-                        .filter { it.id !in known }
-                        .filterNot(exclusions::hidesFromRecommendations)
-                        .filterWatched(watchedShortIds.value)
-                if (fresh.isEmpty()) {
-                    empty++
-                    continue
-                }
-                _uiState.update { state -> state.copy(shorts = (state.shorts + fresh).distinctBy { it.id }) }
-                HomeFeedCache.update(_uiState.value.videos, _uiState.value.shorts)
-            }
-        }
-
         fun onHomeViewportChanged(lastVisibleVideoIndex: Int) {
             this.lastVisibleVideoIndex = lastVisibleVideoIndex
-            requestShortsTopUp()
             val state = _uiState.value
             if (!state.isReadyForPrefetch()) return
             startHomePrefetch(
@@ -769,7 +709,6 @@ class HomeViewModel
 
             wave2Job?.cancel()
             savedInterestJob?.cancel()
-            accountDeepJob?.cancel()
             feedJob?.cancel()
             subsTopUpJob?.cancel()
             channelMemoryJob?.cancel()
@@ -1039,24 +978,14 @@ class HomeViewModel
                 return false
             }
             app.zaid.flow.utils.HomeFeedLog.d("feed", "load account Home: signed in, refresh starts")
-            // The reels start loading while the home page does, so the first shelf is not waiting on a second round trip.
-            val shortsHead =
-                if (playerPreferences.effectiveHomeShortsShelfEnabled.first()) {
-                    viewModelScope.async(PerformanceDispatcher.networkIO) {
-                        runCatching { shortsRepository.shelfReels(QUICK_ACCOUNT_SHORTS, QUICK_ACCOUNT_SHORTS_PAGES) }
-                            .getOrDefault(emptyList())
-                            .map { it.toHomeShort() }
-                    }
-                } else {
-                    null
-                }
             val page = fetchAccountHome()
             if (page == null) {
                 app.zaid.flow.utils.HomeFeedLog.fail("feed", "no usable account Home from any source")
-                shortsHead?.cancel()
                 return false
             }
             app.zaid.flow.utils.HomeFeedLog.d("feed", "using page: ${page.videos.size} videos, loggedIn=${page.loggedIn}, more=${page.continuation != null}")
+            // The watched sets must be in before anything is filtered; a stalled history never blocks Home.
+            withTimeoutOrNull(HISTORY_FILTER_WAIT_MS) { historyFilterReady.await() }
             val exclusions = feedExclusions()
             // The account's home in its own order. Watched videos are dropped only when the viewer
             // turned "hide watched videos" on (the set is empty otherwise), plus what they blocked.
@@ -1069,6 +998,7 @@ class HomeViewModel
             val previousIds = _uiState.value.videos.mapTo(HashSet()) { it.id }
             var pageContinuation = page.continuation
             var pool = accountVideos
+            var homeShorts = page.videos.filter { it.isShort }
             // YouTube can answer a reload with mostly the same page. When almost nothing is new, the next page of
             // the same feed is read too, so the top of the feed visibly changes instead of looking untouched.
             if (previousIds.isNotEmpty() && pool.count { it.id !in previousIds } < MIN_FRESH_ON_REFRESH) {
@@ -1077,6 +1007,7 @@ class HomeViewModel
                     val extra = runCatching { accountFeed.home(token) }.getOrNull()
                     if (extra != null) {
                         pageContinuation = extra.continuation
+                        homeShorts = homeShorts + extra.videos.filter { it.isShort }
                         pool =
                             (pool + extra.videos.filterNot { it.isShort || exclusions.hidesFromRecommendations(it) }.filterWatched(watchedVideoIds.value))
                                 .distinctBy { it.id }
@@ -1099,10 +1030,9 @@ class HomeViewModel
             )
             if (videos.isEmpty()) {
                 app.zaid.flow.utils.HomeFeedLog.fail("feed", "every video was filtered out")
-                shortsHead?.cancel()
                 return false
             }
-            val shorts = loadAccountShorts(page, exclusions, shortsHead)
+            val shorts = accountShorts(homeShorts, exclusions)
             app.zaid.flow.utils.HomeFeedLog.d("feed", "shown: ${videos.size} videos, ${shorts.size} Shorts; first: " + videos.take(5).joinToString(" | ") { it.title.take(28) })
 
             usingAccountFeed = true
@@ -1124,7 +1054,6 @@ class HomeViewModel
             HomeFeedCache.accountId = accountManager.activeId.value
             HomeFeedCache.continuation = pageContinuation
             persistentHomeFeedCache.saveLastFeed(videos)
-            startLateShorts(shortsHead)
             return true
         }
 
@@ -1157,65 +1086,16 @@ class HomeViewModel
             return null
         }
 
-        /**
-         * The first paint's Shorts: the reels the account's home carries plus whatever the Shorts feed returned
-         * within a short wait. Anything slower joins from the background fetch instead of delaying the feed.
-         */
-        private suspend fun loadAccountShorts(
-            page: AccountPage,
+        /** The Shorts shelf of the account's Home: only the reels Home itself returned, in its order. */
+        private suspend fun accountShorts(
+            homeShorts: List<Video>,
             exclusions: FeedExclusions,
-            shortsHead: kotlinx.coroutines.Deferred<List<Video>>?,
         ): List<Video> {
-            if (shortsHead == null) return emptyList()
-            val reels = ArrayList<Video>(page.videos.filter { it.isShort })
-            withTimeoutOrNull(QUICK_SHORTS_WAIT_MS) { shortsHead.await() }?.let(reels::addAll)
-            return reels.distinctBy { it.id }.filterNot(exclusions::hidesFromRecommendations)
-        }
-
-        private fun app.zaid.flow.data.model.ShortVideo.toHomeShort() =
-            Video(
-                id = id,
-                title = title,
-                channelName = channelName,
-                channelId = channelId,
-                thumbnailUrl = thumbnailUrl,
-                duration = (durationMs / 1_000L).toInt(),
-                viewCount = viewCount,
-                uploadDate = uploadDate,
-                isShort = true,
-            )
-
-        /**
-         * After the first paint, adds the reels the first paint did not wait for. Nothing else is fetched in the
-         * background: further Shorts follow the scroll ([requestShortsTopUp], only what the shelves ahead need) and
-         * further Home pages load as the viewer nears the end ([loadNextAccountPage]). Cancelled on any reload.
-         */
-        private fun startLateShorts(shortsHead: kotlinx.coroutines.Deferred<List<Video>>?) {
-            accountDeepJob?.cancel()
-            accountDeepJob =
-                viewModelScope.launch(PerformanceDispatcher.networkIO) {
-                    runCatching { mergeLateShorts(shortsHead) }
-                    requestShortsTopUp()
-                }
-        }
-
-        private suspend fun mergeLateShorts(shortsHead: kotlinx.coroutines.Deferred<List<Video>>?) {
-            if (!playerPreferences.effectiveHomeShortsShelfEnabled.first()) return
-            app.zaid.flow.utils.PlaybackDataGate.awaitNoVideo()
-            val exclusions = feedExclusions()
-            // Reels the first paint did not wait for; the head fetch owns the feed's continuation until it ends.
-            runCatching { shortsHead?.await() }.getOrNull()?.let { late ->
-                val knownIds = _uiState.value.shorts.mapTo(HashSet()) { it.id }
-                val fresh =
-                    late
-                        .filter { it.id !in knownIds }
-                        .filterNot(exclusions::hidesFromRecommendations)
-                        .filterWatched(watchedShortIds.value)
-                if (fresh.isNotEmpty()) {
-                    _uiState.update { state -> state.copy(shorts = (state.shorts + fresh).distinctBy { it.id }) }
-                    HomeFeedCache.update(_uiState.value.videos, _uiState.value.shorts)
-                }
-            }
+            if (!playerPreferences.effectiveHomeShortsShelfEnabled.first()) return emptyList()
+            return homeShorts
+                .distinctBy { it.id }
+                .filterNot(exclusions::hidesFromRecommendations)
+                .filterWatched(watchedShortIds.value)
         }
 
         /** Reads and advances the account continuation under the lock; null when there is no further page. */
@@ -1264,6 +1144,7 @@ class HomeViewModel
             val page = nextAccountPage() ?: return false
             // Reels on later pages used to be discarded; they join the shelf instead.
             val laterShorts = page.videos.filter { it.isShort }
+            val shortsBefore = _uiState.value.shorts.size
             if (laterShorts.isNotEmpty() && playerPreferences.effectiveHomeShortsShelfEnabled.first()) {
                 val exclusions = feedExclusions()
                 _uiState.update { state ->
@@ -1278,9 +1159,7 @@ class HomeViewModel
             val appended = appendLoadMorePage(page.videos.filterNot { it.isShort }, generation)
             if (page.continuation == null) _uiState.update { it.copy(hasMorePages = false) }
             HomeFeedCache.update(_uiState.value.videos, _uiState.value.shorts)
-            // The Shorts shelves grow with the scroll too, but only as far as the videos now loaded need.
-            requestShortsTopUp()
-            return appended != null
+            return appended != null || _uiState.value.shorts.size > shortsBefore
         }
 
         /** Wave 2: the discovery queries wave 1 did not have time for, merged in after paint. */

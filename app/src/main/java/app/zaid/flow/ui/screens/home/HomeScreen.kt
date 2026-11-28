@@ -273,7 +273,6 @@ fun HomeScreen(
                                 uiState.continueWatchingVideos.isNotEmpty()
                         }
 
-                        LaunchedEffect(feedLayout.columns) { viewModel.onHomeColumnsChanged(feedLayout.columns) }
                         HomeFeedGrid(
                             uiState = uiState,
                             feedLayout = feedLayout,

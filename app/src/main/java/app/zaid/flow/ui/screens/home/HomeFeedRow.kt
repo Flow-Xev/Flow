@@ -67,11 +67,10 @@ private const val ACCOUNT_SHELF_EVERY = 3
 /** Account shelves (Watch again, News...) in the whole feed. */
 internal const val MAX_ACCOUNT_SHELF_ROWS = 3
 internal const val SHORTS_PER_ROW = 6
-internal const val MIN_SHORTS_PER_ROW = 4
 
-/** Splits reels into one-row shelves of [SHORTS_PER_ROW]; a row with fewer than [MIN_SHORTS_PER_ROW] is dropped. */
+/** Splits reels into one-row shelves of up to [SHORTS_PER_ROW]; a partly filled row is kept. */
 internal fun chunkShortsRows(shorts: List<Video>): List<List<Video>> =
-    shorts.distinctBy { it.id }.chunked(SHORTS_PER_ROW).filter { it.size >= MIN_SHORTS_PER_ROW }
+    shorts.distinctBy { it.id }.chunked(SHORTS_PER_ROW)
 
 /** Shelf kinds a [FeedStep] can put after its video runs. */
 private enum class ShelfKind { SHORTS, POSTS }
@@ -151,25 +150,4 @@ internal fun homeFeedRows(
             step++
         }
     }
-}
-
-/**
- * How many Shorts shelves the feed puts among the first [videoCount] videos at [columns] columns; mirrors the
- * step loop in [homeFeedRows]. The view model uses it to fetch only the Shorts those shelves will need.
- */
-internal fun shortsSlotsUpTo(
-    videoCount: Int,
-    columns: Int,
-): Int {
-    val cols = columns.coerceAtLeast(1)
-    var cursor = 0
-    var step = 0
-    var slots = 0
-    while (cursor < videoCount) {
-        val spec = if (step < FEED_PREFIX.size) FEED_PREFIX[step] else FEED_CYCLE[(step - FEED_PREFIX.size) % FEED_CYCLE.size]
-        repeat(spec.runs) { if (cursor < videoCount) cursor = (cursor + cols).coerceAtMost(videoCount) }
-        if (spec.shelf == ShelfKind.SHORTS) slots++
-        step++
-    }
-    return slots
 }
