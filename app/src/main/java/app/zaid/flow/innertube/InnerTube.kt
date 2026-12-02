@@ -645,6 +645,8 @@ class InnerTube {
         visitorWithAccount: Boolean = false,
         visitorOverride: String? = null,
         delegatedId: String? = null,
+        /** The site the call is made as: youtube.com normally, m.youtube.com for the phone site. */
+        siteOrigin: String = YouTubeClient.ORIGIN_YOUTUBE,
         crossinline body: (String?) -> T,
     ) = withRetry {
         tvAuthed {
@@ -655,7 +657,7 @@ class InnerTube {
                 includeVisitorData = tvToken == null && (!asAccount || visitorWithAccount),
                 explicitVisitorData = visitorOverride,
             ) { requestVisitorData ->
-                httpClient.post("https://www.youtube.com/youtubei/v1/$path") {
+                httpClient.post("$siteOrigin/youtubei/v1/$path") {
                     headers {
                         append("X-YouTube-Client-Name", client.clientId)
                         append("X-YouTube-Client-Version", client.effectiveVersion)
@@ -666,18 +668,18 @@ class InnerTube {
                             // The Android app sends no browser headers; a web client does.
                             val webStyle = client.clientName != "ANDROID"
                             if (webStyle) {
-                                append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE)
-                                append("Referer", YouTubeClient.REFERER_YOUTUBE)
+                                append("X-Origin", siteOrigin)
+                                append("Referer", "$siteOrigin/")
                             }
                             requestVisitorData?.let { append("X-Goog-Visitor-Id", it) }
                             if (asAccount) {
                                 // What the site itself sends with a signed-in call; without the Origin and the
                                 // logged-in flag the SAPISIDHASH can be set aside and the call served as a visitor's.
                                 if (webStyle) {
-                                    append(HttpHeaders.Origin, YouTubeClient.ORIGIN_YOUTUBE)
+                                    append(HttpHeaders.Origin, siteOrigin)
                                     append("X-Youtube-Bootstrap-Logged-In", "true")
                                 }
-                                appendAccountAuth(YouTubeClient.ORIGIN_YOUTUBE)
+                                appendAccountAuth(siteOrigin)
                                 // The channel identity the page itself browses as (a brand account); omitted for a primary one.
                                 delegatedId?.let { append("X-Goog-PageId", it) }
                             }
@@ -1346,7 +1348,8 @@ class InnerTube {
         text: String,
         gifUrl: String? = null,
         client: YouTubeClient = accountClient(),
-    ) = mainSitePost(client, "comment/create_comment", login = true) { v ->
+        siteOrigin: String = YouTubeClient.ORIGIN_YOUTUBE,
+    ) = mainSitePost(client, "comment/create_comment", login = true, siteOrigin = siteOrigin) { v ->
         val extra = gifUrl?.let { app.zaid.flow.data.gif.GifSendFormat.extraFor(it) }
         val body =
             CreateCommentBody(
