@@ -480,23 +480,41 @@ object AccountActions {
             val customFormat = gifUrl != null && app.zaid.flow.data.gif.GifSendFormat.extraFor(gifUrl) != null
             val attachable = gifUrl != null && (customFormat || app.zaid.flow.data.gif.GifSendFormat.tenorIdOf(gifUrl) != null)
             val sendText = if (gifUrl != null && !attachable) listOf(text, gifUrl).filter { it.isNotBlank() }.joinToString("\n") else text
-            // Since 14 October 2026 YouTube often answers 400 to a GIF sent by the web client (the desktop site), and
-            // says the phone app still works. So a GIF is tried a few times as the web client, then as the Android app.
+            // Since 14 October 2026 YouTube answers 400 INVALID_ARGUMENT ("Request contains an invalid argument")
+            // to a tenorId sent by the desktop web client, while the phone clients still get it through. So a GIF
+            // goes out as the phone site (MWEB) first, then the phone site on m.youtube.com, then the Android app,
+            // and the desktop client last. A rejected request posts nothing, so a later try cannot double-post.
             val gifAttached = gifUrl != null && attachable && !customFormat
-            val attempts = if (gifAttached) listOf(YouTubeClient.WEB, YouTubeClient.WEB, YouTubeClient.WEB, YouTubeClient.ANDROID) else listOf(YouTube.innerTube.accountClient())
+            val www = YouTubeClient.ORIGIN_YOUTUBE
+            val mobileSite = "https://m.youtube.com"
+            val attempts =
+                if (gifAttached) {
+                    listOf(
+                        YouTubeClient.MWEB to www,
+                        YouTubeClient.MWEB to mobileSite,
+                        YouTubeClient.ANDROID to www,
+                        YouTubeClient.WEB to www,
+                    )
+                } else {
+                    listOf(YouTube.innerTube.accountClient() to www)
+                }
             var lastError: Throwable? = null
             var sent: io.ktor.client.statement.HttpResponse? = null
-            for ((index, client) in attempts.withIndex()) {
+            val tried = mutableListOf<String>()
+            for ((index, attempt) in attempts.withIndex()) {
+                val (client, origin) = attempt
                 try {
-                    sent = YouTube.innerTube.accountCreateComment(params, sendText, gifUrl.takeIf { attachable }, client)
+                    sent = YouTube.innerTube.accountCreateComment(params, sendText, gifUrl.takeIf { attachable }, client, origin)
                     break
                 } catch (e: io.ktor.client.plugins.ResponseException) {
                     val detail = runCatching { e.response.bodyAsText() }.getOrNull().orEmpty()
                     val said = Regex("\"message\"\\s*:\\s*\"([^\"]+)\"").find(detail)?.let { ": ${it.groupValues[1]}" }.orEmpty()
-                    lastError = IllegalStateException("HTTP ${e.response.status.value}$said")
-                    // Only a 400 on a GIF is worth another try; a blocked request posts nothing, so a retry cannot double-post.
+                    tried += "${client.clientName}@${origin.removePrefix("https://")}=${e.response.status.value}"
+                    lastError = IllegalStateException("HTTP ${e.response.status.value}$said" + if (gifAttached) " (tried ${tried.joinToString()})" else "")
+                    android.util.Log.w("GifComment", "create_comment as ${client.clientName} on $origin failed: ${e.response.status.value} $detail")
+                    // Only a 400 on a GIF is worth another try.
                     if (!(gifAttached && e.response.status.value == 400) || index == attempts.lastIndex) throw lastError
-                    kotlinx.coroutines.delay(1000L)
+                    kotlinx.coroutines.delay(400L)
                 }
             }
             val response = sent ?: throw (lastError ?: IllegalStateException("YouTube did not answer"))
