@@ -58,7 +58,7 @@ class CacheManager
                     val file = fileFor(key, type)
                     file.parentFile?.mkdirs()
                     // Written beside and renamed, so a reader never sees half a payload.
-                    val temp = File(file.parentFile, "${file.name}.tmp")
+                    val temp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
                     temp.writeText(value)
                     if (!temp.renameTo(file)) {
                         file.delete()
