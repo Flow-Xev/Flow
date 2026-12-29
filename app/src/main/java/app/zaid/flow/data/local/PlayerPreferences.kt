@@ -220,6 +220,7 @@ class PlayerPreferences(
         val HOME_VIEW_MODE = stringPreferencesKey("home_view_mode")
         val HOME_FEED_COLUMNS = stringPreferencesKey("home_feed_columns")
         val HOME_FEED_ENABLED = booleanPreferencesKey("home_feed_enabled")
+        val SERVER_HOME_ENABLED = booleanPreferencesKey("server_home_enabled")
         val REFRESH_HOME_ON_RESELECT = booleanPreferencesKey("refresh_home_on_reselect")
         val RELATED_CARD_STYLE = stringPreferencesKey("related_card_style")
 
@@ -1290,6 +1291,19 @@ class PlayerPreferences(
     suspend fun setHomeFeedEnabled(enabled: Boolean) {
         context.playerPreferencesDataStore.edit { preferences ->
             preferences[Keys.HOME_FEED_ENABLED] = enabled
+        }
+    }
+
+    // Home drawn as YouTube lays it out (its shelves, grids and chips), instead of the on-device mix.
+    val serverHomeEnabled: Flow<Boolean> =
+        context.playerPreferencesDataStore.data
+            .map { preferences ->
+                preferences[Keys.SERVER_HOME_ENABLED] ?: false
+            }
+
+    suspend fun setServerHomeEnabled(enabled: Boolean) {
+        context.playerPreferencesDataStore.edit { preferences ->
+            preferences[Keys.SERVER_HOME_ENABLED] = enabled
         }
     }
 

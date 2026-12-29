@@ -102,6 +102,8 @@ fun NavGraphBuilder.flowAppGraph(
                 navController.openShorts(ShortsQueueSource.Feed)
             },
             onPlayMix = { videos, title -> playerViewModel.playPlaylist(videos, 0, title, false) },
+            onPlaylistClick = { playlistId -> navController.navigate("playlist/$playlistId") },
+            onChannelClick = { channel -> mediaNavigator.openChannel(channel) },
             viewModel = homeViewModel,
         )
     }

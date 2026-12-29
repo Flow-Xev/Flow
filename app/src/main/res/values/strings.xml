@@ -1169,6 +1169,10 @@
     <string name="content_settings_header_home_feed">Home Feed</string>
     <string name="content_settings_home_feed_title">Enable Home Feed</string>
     <string name="content_settings_home_feed_subtitle">Show recommendations on Home</string>
+    <string name="content_settings_server_home_title">YouTube layout on Home</string>
+    <string name="content_settings_server_home_subtitle">Show Home with the shelves, grids and chips YouTube sends, falling back to the usual feed when it cannot load</string>
+    <string name="server_home_shorts_title">Shorts</string>
+    <string name="server_home_load_failed">Couldn\'t load Home</string>
     <string name="content_settings_home_reselect_refresh_title">Refresh Home when reselected</string>
     <string name="content_settings_home_reselect_refresh_subtitle">Tap Home again at the top to reload it</string>
     <string name="content_settings_home_feed_disabled_title">Home Feed Disabled</string>

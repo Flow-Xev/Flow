@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,6 +56,10 @@ import app.zaid.flow.ui.components.shared.FlowPullToRefreshBox
 import app.zaid.flow.ui.screens.home.chips.HomeChipContent
 import app.zaid.flow.ui.screens.home.chips.HomeChipRow
 import app.zaid.flow.ui.screens.home.chips.HomeChipRowHeight
+import app.zaid.flow.ui.screens.home.server.ServerHomeActions
+import app.zaid.flow.ui.screens.home.server.ServerHomeContent
+import app.zaid.flow.ui.screens.home.server.ServerHomeUiState
+import app.zaid.flow.ui.screens.home.server.ServerHomeViewModel
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
@@ -75,15 +80,22 @@ fun HomeScreen(
     onNavigateToHistory: () -> Unit = {},
     onOpenShortsFeed: () -> Unit = {},
     onPlayMix: (videos: List<Video>, title: String) -> Unit = { _, _ -> },
+    onPlaylistClick: (playlistId: String) -> Unit = {},
+    onChannelClick: (channelIdOrUrl: String) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: HomeViewModel = hiltViewModel(),
+    serverViewModel: ServerHomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Home as YouTube lays it out, when that setting is on; Fallback and Error show the usual feed below.
+    val serverState by serverViewModel.state.collectAsStateWithLifecycle()
+    val serverListState = rememberLazyListState()
     val preferences = remember(context) { PlayerPreferences(context) }
     val homeViewMode by preferences.homeViewMode.collectAsStateWithLifecycle(initialValue = HomeViewMode.GRID)
     val homeFeedColumns by preferences.homeFeedColumns.collectAsStateWithLifecycle(initialValue = HomeFeedColumns.AUTO)
     val homeFeedEnabled by preferences.homeFeedEnabled.collectAsStateWithLifecycle(initialValue = true)
+    val serverShowing = homeFeedEnabled && (serverState is ServerHomeUiState.Server || serverState is ServerHomeUiState.Loading)
     val refreshHomeOnReselect by preferences.refreshHomeOnReselect.collectAsStateWithLifecycle(initialValue = true)
     val showAppLogoIcon by preferences.showAppLogoIcon.collectAsStateWithLifecycle(initialValue = true)
     val selectedAppIcon by preferences.selectedAppIcon.collectAsStateWithLifecycle(initialValue = null)
@@ -106,6 +118,7 @@ fun HomeScreen(
     val headerState = rememberTopAppBarState()
     val headerBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(headerState)
     val currentChips by rememberUpdatedState(chips)
+    val currentServerShowing by rememberUpdatedState(serverShowing)
 
     LifecycleStartEffect(viewModel, homeFeedEnabled) {
         if (homeFeedEnabled) {
@@ -159,6 +172,16 @@ fun HomeScreen(
         TabScrollEventBus.scrollToTopEvents
             .filter { it == "home" }
             .collectLatest {
+                if (currentServerShowing) {
+                    val atTop = serverListState.firstVisibleItemIndex == 0 && serverListState.firstVisibleItemScrollOffset == 0
+                    if (!atTop) {
+                        headerState.heightOffset = 0f
+                        serverListState.animateScrollToItem(0)
+                    } else if (refreshHomeOnReselect) {
+                        serverViewModel.refresh()
+                    }
+                    return@collectLatest
+                }
                 // Down the feed a reselect only scrolls back up; at the top it refreshes (#1171).
                 val grid = if (currentChips.isAll) gridState else chipGridStates[currentChips.selected] ?: return@collectLatest
                 val atTop = grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset == 0
@@ -178,7 +201,8 @@ fun HomeScreen(
         coroutineScope.launch { DeepFlowManager.toggle(context) }
     }
 
-    val showChipRow = homeFeedEnabled && chips.chips.size > 1
+    // The server layout brings its own chips, in its own order.
+    val showChipRow = homeFeedEnabled && !serverShowing && chips.chips.size > 1
     val headerHeight = FlowTopBarDefaults.Height + if (showChipRow) HomeChipRowHeight else 0.dp
 
     Column(
@@ -220,8 +244,19 @@ fun HomeScreen(
         }
         ResettableHomePullToRefreshBox(
             resetKey = uiState.isLoading && uiState.videos.isEmpty(),
-            isRefreshing = if (chips.isAll) uiState.isRefreshing else chips.isRefreshing,
-            onRefresh = { if (chips.isAll) viewModel.refreshFeed() else viewModel.refreshSelectedChip() },
+            isRefreshing =
+                when {
+                    serverShowing -> (serverState as? ServerHomeUiState.Server)?.isRefreshing == true
+                    chips.isAll -> uiState.isRefreshing
+                    else -> chips.isRefreshing
+                },
+            onRefresh = {
+                when {
+                    serverShowing -> serverViewModel.refresh()
+                    chips.isAll -> viewModel.refreshFeed()
+                    else -> viewModel.refreshSelectedChip()
+                }
+            },
             // The header's limit is always set (the bar is always there), so the behaviour only ever
             // collapses what exists and never swallows the feed's scroll.
             modifier = Modifier.fillMaxSize().nestedScroll(headerBehavior.nestedScrollConnection),
@@ -233,9 +268,41 @@ fun HomeScreen(
                     viewModel.onHomeColumnsChanged(feedLayout.columns)
                 }
 
+                val server = serverState
                 when {
                     !homeFeedEnabled -> {
                         HomeFeedDisabledState(modifier = Modifier.fillMaxSize())
+                    }
+
+                    server is ServerHomeUiState.Server -> {
+                        ReportDrawnWhen { server.page.sections.isNotEmpty() }
+                        ServerHomeContent(
+                            state = server,
+                            actions =
+                                ServerHomeActions(
+                                    onVideoClick = onVideoClick,
+                                    onShortClick = { shelf, tapped -> onShortClick(viewModel.shortsShelfSource(shelf, tapped)) },
+                                    onPlaylistClick = { playlist -> onPlaylistClick(playlist.id) },
+                                    onChannelClick = { channel -> onChannelClick(channel.url.ifBlank { channel.id }) },
+                                    onChipClick = { chip ->
+                                        headerState.heightOffset = 0f
+                                        serverViewModel.selectChip(chip)
+                                    },
+                                ),
+                            onLoadMore = serverViewModel::loadMore,
+                            listState = serverListState,
+                        )
+                    }
+
+                    server is ServerHomeUiState.Loading -> {
+                        FeedGridSkeleton(
+                            topPadding = 0.dp,
+                            layout = feedLayout,
+                            stackedInset = !feedLayout.isCompact,
+                            listMode = isListView,
+                            placeholderCount = SKELETON_CARD_COUNT,
+                            compactRowSpacing = if (isListView) 0.dp else feedLayout.cardSpacing,
+                        )
                     }
 
                     !chips.isAll -> {
