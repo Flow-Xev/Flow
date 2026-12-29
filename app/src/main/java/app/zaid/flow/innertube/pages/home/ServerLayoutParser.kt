@@ -166,6 +166,7 @@ private class ServerLayoutParser(
     private fun feedShelf(node: JsonObject) {
         val shelf = node.toFeedShelf(owner, index) ?: return
         val items = shelf.items.distinctBy { it.distinctKey() }
+        if (items.isEmpty()) return
         val shorts = items.filterIsInstance<FeedItem.ShortItem>()
         val reelContainer =
             node["reelShelfRenderer"] != null ||
