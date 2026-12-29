@@ -7,6 +7,7 @@ import app.zaid.flow.innertube.pages.home.ServerChip
 import app.zaid.flow.innertube.pages.home.ServerPage
 import app.zaid.flow.innertube.pages.home.ServerSection
 import app.zaid.flow.innertube.pages.home.toServerPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -24,7 +25,22 @@ enum class ServerHomeSource(
 
 /** A page with something to draw: chips and unknown renderers alone are not a Home. */
 val ServerPage.hasContent: Boolean
-    get() = sections.any { it !is ServerSection.Chips && it !is ServerSection.Unknown }
+    get() =
+        sections.any { section ->
+            when (section) {
+                is ServerSection.Shelf -> section.items.isNotEmpty()
+                is ServerSection.Grid -> section.items.isNotEmpty()
+                is ServerSection.ListSection -> section.items.isNotEmpty()
+                is ServerSection.ShortsRow -> section.items.isNotEmpty()
+                is ServerSection.Chips, is ServerSection.Unknown -> false
+            }
+        }
+
+/** runCatching/mapCatching swallow cancellation; a cancelled load must stay cancelled. */
+private fun <T> Result<T>.rethrowCancellation(): Result<T> {
+    exceptionOrNull()?.let { if (it is CancellationException) throw it }
+    return this
+}
 
 /**
  * Home exactly as YouTube lays it out. The first page is kept on disk as the server's own JSON, so the
@@ -51,7 +67,7 @@ class ServerHomeRepository
                 check(page.hasContent) { "Server Home had no sections" }
                 cache.write(source.cacheKey, CacheType.HOME, json.toString())
                 page
-            }
+            }.rethrowCancellation()
 
         /** The page after one that ended in [continuation]. [startIndex] keeps its section ids unique. */
         suspend fun more(
@@ -61,7 +77,7 @@ class ServerHomeRepository
         ): Result<ServerPage> =
             YouTube.serverHomeJson(music = source.music, continuation = continuation).mapCatching { json ->
                 withContext(Dispatchers.Default) { json.toServerPage(startIndex = startIndex) }
-            }
+            }.rethrowCancellation()
 
         /** The feed for one chip. Not cached: the cache always holds the unfiltered Home. */
         suspend fun chip(
@@ -74,6 +90,7 @@ class ServerHomeRepository
                     continuation = chip.continuation,
                     params = chip.browseParams,
                 ).mapCatching { json -> withContext(Dispatchers.Default) { json.toServerPage() } }
+                .rethrowCancellation()
 
         suspend fun clear(source: ServerHomeSource) = cache.clear(source.cacheKey, CacheType.HOME)
     }
