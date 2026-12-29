@@ -14,6 +14,7 @@ class ContentSettingsViewModel
         private val preferences: PlayerPreferences,
     ) : SettingsViewModel() {
         val homeFeed = preferences.homeFeedEnabled.asState(true)
+        val serverHome = preferences.serverHomeEnabled.asState(false)
         val refreshOnReselect = preferences.refreshHomeOnReselect.asState(true)
         val continueWatching = preferences.continueWatchingEnabled.asState(true)
         val homeShortsShelf = preferences.homeShortsShelfEnabled.asState(true)
@@ -43,6 +44,8 @@ class ContentSettingsViewModel
         val shareWithoutText = preferences.shareWithoutText.asState(false)
 
         fun setHomeFeed(value: Boolean) = write { preferences.setHomeFeedEnabled(value) }
+
+        fun setServerHome(value: Boolean) = write { preferences.setServerHomeEnabled(value) }
 
         fun setRefreshOnReselect(value: Boolean) = write { preferences.setRefreshHomeOnReselect(value) }
 

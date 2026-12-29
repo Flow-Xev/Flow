@@ -15,6 +15,14 @@ internal object ContentIndex {
             section = R.string.settings_section_home,
             destination = page,
         )
+    val serverHome =
+        SettingEntry(
+            key = "content.home.server_layout",
+            title = R.string.content_settings_server_home_title,
+            summary = R.string.content_settings_server_home_subtitle,
+            section = R.string.settings_section_home,
+            destination = page,
+        )
     val refreshOnReselect =
         SettingEntry(
             key = "content.home.refresh_on_reselect",
@@ -223,6 +231,7 @@ internal object ContentIndex {
     val all =
         listOf(
             homeFeed,
+            serverHome,
             refreshOnReselect,
             continueWatching,
             homeShortsShelf,

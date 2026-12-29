@@ -3156,6 +3156,39 @@ object YouTube {
         val visitorData: String?,
     )
 
+    /**
+     * Home as the server lays it out, raw: YouTube Music's `FEmusic_home` when [music], youtube.com's
+     * `FEwhat_to_watch` otherwise (as the signed-in account when there is a cookie sign-in, as a visitor
+     * otherwise). [continuation] pages either one; [params] picks a YouTube Music chip.
+     */
+    suspend fun serverHomeJson(
+        music: Boolean,
+        continuation: String? = null,
+        params: String? = null,
+    ): Result<JsonObject> =
+        runCatching {
+            when {
+                music -> {
+                    innerTube
+                        .browse(
+                            WEB_REMIX,
+                            browseId = if (continuation == null) "FEmusic_home" else null,
+                            params = if (continuation == null) params else null,
+                            continuation = continuation,
+                            setLogin = innerTube.isSignedIn,
+                        ).body<JsonObject>()
+                }
+
+                innerTube.isSignedIn && !innerTube.isTvAccount -> {
+                    accountBrowse(browseId = HOME_BROWSE_ID, continuation = continuation).getOrThrow()
+                }
+
+                else -> {
+                    channelBrowseJson(browseId = HOME_BROWSE_ID, continuation = continuation) as JsonObject
+                }
+            }
+        }
+
     /** A youtube.com browse page as the signed-in account sees it, raw; see [innerTube]'s accountBrowse. */
     suspend fun accountBrowse(
         browseId: String? = null,
